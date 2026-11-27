@@ -26,7 +26,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_winorchestrator"))
+    PathBuf::from(env!("CARGO_BIN_EXE_sand"))
 }
 
 struct TempRoot(PathBuf);

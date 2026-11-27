@@ -247,8 +247,29 @@ impl JobHandle {
         unsafe { TerminateJobObject(self.raw as *mut std::ffi::c_void, 1) != 0 }
     }
 
+    /// Terminate every process still assigned to the job, then close the handle
+    /// immediately. Cleanup code uses this before deleting a sandbox directory
+    /// because `Drop` would close the handle later, after deletion starts.
+    #[cfg(windows)]
+    pub fn terminate_and_close(mut self) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        let terminated = self.terminate();
+        unsafe {
+            CloseHandle(self.raw as *mut std::ffi::c_void);
+        }
+        // The handle is now closed; prevent Drop from closing it again.
+        self.raw = 0;
+        std::mem::forget(self);
+        terminated
+    }
+
     #[cfg(not(windows))]
     pub fn terminate(&self) -> bool {
+        false
+    }
+
+    #[cfg(not(windows))]
+    pub fn terminate_and_close(self) -> bool {
         false
     }
 }

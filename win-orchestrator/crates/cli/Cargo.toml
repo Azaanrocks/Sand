@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "winorchestrator"
+name = "sand"
 path = "src/main.rs"
 
 [dependencies]

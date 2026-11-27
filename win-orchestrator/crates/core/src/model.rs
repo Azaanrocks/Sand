@@ -153,11 +153,32 @@ pub enum DependencyOrigin {
     Ast,
 }
 
+/// Which package ecosystem a dependency belongs to. Prevents npm packages
+/// being passed to pip and vice-versa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyEcosystem {
+    Python,
+    Node,
+    Java,
+    Rust,
+    Go,
+    Unknown,
+}
+
+impl Default for DependencyEcosystem {
+    fn default() -> Self {
+        Self::Unknown
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dependency {
     pub name: String,
     pub requirement: Option<String>,
     pub kind: DependencyKind,
+    #[serde(default)]
+    pub ecosystem: DependencyEcosystem,
     pub source_file: String,
     pub origin: DependencyOrigin,
 }

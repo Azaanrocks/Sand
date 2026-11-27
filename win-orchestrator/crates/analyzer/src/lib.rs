@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use winorchestrator_core::{
-    Dependency, DependencyKind, DependencyOrigin, Entrypoint, Language, ManifestInfo, Requirement,
-    ResolutionPlan, RuntimeKind, Version,
+    Dependency, DependencyEcosystem, DependencyKind, DependencyOrigin, Entrypoint, Language,
+    ManifestInfo, Requirement, ResolutionPlan, RuntimeKind, Version,
 };
 
 const SKIP_DIRS: &[&str] = &[
@@ -232,6 +232,13 @@ pub fn analyze_with(
                         name: module.clone(),
                         requirement: None,
                         kind: DependencyKind::Runtime,
+                        ecosystem: match language {
+                            Language::Python => DependencyEcosystem::Python,
+                            Language::JavaScript | Language::TypeScript => {
+                                DependencyEcosystem::Node
+                            }
+                            _ => DependencyEcosystem::Unknown,
+                        },
                         source_file: file.relative.clone(),
                         origin: DependencyOrigin::Ast,
                     });
@@ -262,6 +269,11 @@ pub fn analyze_with(
             }
         }
     }
+
+    // Legacy package pins that imply an upper Python bound. Any of these
+    // signals that the project was written before Python 3.10 and cannot
+    // safely run on a newer interpreter without a matching ecosystem downgrade.
+    apply_legacy_runtime_bounds(&dependencies, &mut requirements, &mut plan.warnings);
 
     // Fold AST rules into runtime requirements and human-readable warnings.
     rule_hits.sort_by(|a, b| {
@@ -411,6 +423,200 @@ fn normalize_name(name: &str) -> String {
         .to_ascii_lowercase()
         .replace('_', "-")
         .replace('/', "-")
+}
+
+/// Inspect manifest dependencies and emit tighter runtime bounds for
+/// well-known legacy ecosystems across Python, Node.js, and Java.
+///
+/// # Python
+/// Legacy Flask/Werkzeug/lxml pins from the pre-2021 era use stdlib APIs
+/// removed in Python 3.12–3.14 (`pkgutil.get_loader`, `distutils`, `imp`,
+/// `cgi`). Any of the signals below forces `>=3.8,<=3.9`.
+///
+/// # Node.js
+/// Old native-addon packages (`node-sass <9`, `grpc <1.25`, `fibers <5`,
+/// `bcrypt <5`, `serialport <9`, `sqlite3 <5`) have no prebuilt binaries for
+/// Node 18+ and fail to compile with modern `node-gyp`. Force `>=12,<=16`.
+/// React scripts ≤4 also broke on Node 18 (OpenSSL legacy provider).
+///
+/// # Java
+/// Spring Boot 2.x requires Java ≥11; Spring Boot 3.x requires Java ≥17.
+/// When these are declared without an explicit compiler level in the manifest,
+/// emit the minimum so the provisioner fetches the right JDK.
+fn apply_legacy_runtime_bounds(
+    dependencies: &[Dependency],
+    requirements: &mut Vec<Requirement>,
+    warnings: &mut Vec<String>,
+) {
+    apply_legacy_python_bounds(dependencies, requirements, warnings);
+    apply_legacy_node_bounds(dependencies, requirements, warnings);
+    apply_legacy_java_bounds(dependencies, requirements, warnings);
+}
+
+// ── Python ───────────────────────────────────────────────────────────────────
+
+fn apply_legacy_python_bounds(
+    dependencies: &[Dependency],
+    requirements: &mut Vec<Requirement>,
+    warnings: &mut Vec<String>,
+) {
+    // Package name (normalised) → (threshold_exclusive, label).
+    // If the declared version does NOT satisfy `threshold`, it's a legacy pin.
+    const SIGNALS: &[(&str, (u32, u32, u32), &str)] = &[
+        ("flask",          (2, 0, 0), "Flask<2.0"),
+        ("werkzeug",       (2, 0, 0), "Werkzeug<2.0"),
+        ("jinja2",         (3, 0, 0), "Jinja2<3.0"),
+        ("itsdangerous",   (2, 0, 0), "itsdangerous<2.0"),
+        ("markupsafe",     (2, 0, 0), "MarkupSafe<2.0"),
+        ("lxml",           (4, 6, 3), "lxml<4.6.3"),
+        // django <3.2 dropped Python 3.6 support but 3.2 itself needs <=3.9
+        // for some hosting stacks; pin below 2.0 is unambiguously legacy.
+        ("django",         (2, 0, 0), "Django<2.0"),
+        // Celery 4.x and earlier require Python <3.10 (removed futures compat).
+        ("celery",         (5, 0, 0), "Celery<5.0"),
+        // SQLAlchemy 1.3 uses removed cgi/distutils in some paths on 3.12+.
+        ("sqlalchemy",     (1, 4, 0), "SQLAlchemy<1.4"),
+        // Twisted <22 uses `distutils` removed in 3.12.
+        ("twisted",        (22, 0, 0), "Twisted<22"),
+    ];
+
+    let mut trigger: Option<&str> = None;
+    'outer: for dep in dependencies {
+        if !matches!(dep.ecosystem,
+            winorchestrator_core::DependencyEcosystem::Python |
+            winorchestrator_core::DependencyEcosystem::Unknown) {
+            continue;
+        }
+        let key = normalize_name(&dep.name);
+        for &(pkg, (maj, min, pat), label) in SIGNALS {
+            if key != pkg { continue; }
+            let Some(req_str) = dep.requirement.as_deref() else { continue; };
+            let Some(req) = winorchestrator_core::VersionReq::parse(req_str) else { continue; };
+            let threshold = winorchestrator_core::Version::new(maj, min, pat);
+            if !req.satisfies(threshold) {
+                trigger = Some(label);
+                break 'outer;
+            }
+        }
+    }
+
+    let Some(label) = trigger else { return; };
+    let reason = format!("legacy Python package pin requires a pre-2021 runtime ({label})");
+    if let Some(req) = Requirement::new(
+        RuntimeKind::Python, ">=3.8,<=3.9", &reason,
+        "deterministic legacy compatibility rules",
+    ) {
+        warnings.push(format!(
+            "Legacy package pin `{label}` detected — restricting to Python >=3.8,<=3.9 \
+             to ensure a compatible interpreter is provisioned."
+        ));
+        requirements.push(req);
+    }
+}
+
+// ── Node.js ──────────────────────────────────────────────────────────────────
+
+fn apply_legacy_node_bounds(
+    dependencies: &[Dependency],
+    requirements: &mut Vec<Requirement>,
+    warnings: &mut Vec<String>,
+) {
+    // Native addons or packages whose old versions have no Node 18+ prebuilds.
+    // Format: (normalised name, threshold_exclusive, label).
+    // A pin below threshold → emit >=12,<=16.
+    const SIGNALS_MAX16: &[(&str, (u32, u32, u32), &str)] = &[
+        ("node-sass",        (9, 0, 0),  "node-sass<9"),
+        ("grpc",             (1, 25, 0), "grpc<1.25"),
+        ("fibers",           (5, 0, 0),  "fibers<5"),
+        ("bcrypt",           (5, 0, 0),  "bcrypt<5"),
+        ("serialport",       (9, 0, 0),  "serialport<9"),
+        ("sqlite3",          (5, 0, 0),  "sqlite3<5"),
+        // react-scripts <=4 uses webpack4 + OpenSSL legacy provider broken on Node18.
+        ("react-scripts",    (5, 0, 0),  "react-scripts<5"),
+        // node-gyp <8 cannot build native addons on Node 18+.
+        ("node-gyp",         (8, 0, 0),  "node-gyp<8"),
+    ];
+
+    let mut trigger: Option<&str> = None;
+    'outer: for dep in dependencies {
+        if !matches!(dep.ecosystem,
+            winorchestrator_core::DependencyEcosystem::Node |
+            winorchestrator_core::DependencyEcosystem::Unknown) {
+            continue;
+        }
+        let key = normalize_name(&dep.name);
+        for &(pkg, (maj, min, pat), label) in SIGNALS_MAX16 {
+            if key != pkg { continue; }
+            let Some(req_str) = dep.requirement.as_deref() else { continue; };
+            // Strip npm ^ ~ prefixes for a plain version parse.
+            let clean = req_str.trim().trim_start_matches(|c| matches!(c, '^' | '~' | '=' | '<' | '>' | '!'));
+            let Some(ver) = winorchestrator_core::Version::parse(clean) else { continue; };
+            let threshold = winorchestrator_core::Version::new(maj, min, pat);
+            if ver < threshold {
+                trigger = Some(label);
+                break 'outer;
+            }
+        }
+    }
+
+    let Some(label) = trigger else { return; };
+    let reason = format!("legacy Node.js package pin requires Node <=16 ({label})");
+    if let Some(req) = Requirement::new(
+        RuntimeKind::Node, ">=12,<=16", &reason,
+        "deterministic legacy compatibility rules",
+    ) {
+        warnings.push(format!(
+            "Legacy package pin `{label}` detected — restricting to Node.js >=12,<=16 \
+             to ensure a compatible interpreter is provisioned."
+        ));
+        requirements.push(req);
+    }
+}
+
+// ── Java ─────────────────────────────────────────────────────────────────────
+
+fn apply_legacy_java_bounds(
+    dependencies: &[Dependency],
+    requirements: &mut Vec<Requirement>,
+    warnings: &mut Vec<String>,
+) {
+    // Spring Boot 2.x (groupId:artifactId format) → Java >=11.
+    // Spring Boot 3.x → Java >=17.
+    // These are only emitted when no explicit compiler level was already found
+    // in the manifest; if the manifest already declares Java 11/17, the
+    // existing requirement takes precedence after dedup.
+    for dep in dependencies {
+        if !matches!(dep.ecosystem,
+            winorchestrator_core::DependencyEcosystem::Java |
+            winorchestrator_core::DependencyEcosystem::Unknown) {
+            continue;
+        }
+        let name = dep.name.to_ascii_lowercase();
+        // spring-boot-starter-* or org.springframework.boot:spring-boot-*
+        if !name.contains("spring-boot") { continue; }
+        let Some(req_str) = dep.requirement.as_deref() else { continue; };
+        let clean = req_str.trim().trim_start_matches(|c| matches!(c, '^' | '~' | '=' | '<' | '>' | '!'));
+        let Some(ver) = winorchestrator_core::Version::parse(clean) else { continue; };
+        let (constraint, label) = if ver.major >= 3 {
+            (">=17", "Spring Boot 3.x requires Java 17+")
+        } else if ver.major == 2 {
+            (">=11", "Spring Boot 2.x requires Java 11+")
+        } else {
+            (">=8", "Spring Boot 1.x requires Java 8+")
+        };
+        if let Some(req) = Requirement::new(
+            RuntimeKind::Java, constraint, label,
+            "deterministic legacy compatibility rules",
+        ) {
+            warnings.push(format!(
+                "Spring Boot {}.x dependency detected — requiring Java {constraint}.",
+                ver.major
+            ));
+            requirements.push(req);
+        }
+        // Only emit once even if multiple spring-boot deps are listed.
+        break;
+    }
 }
 
 fn dedupe_requirements(requirements: Vec<Requirement>) -> Vec<Requirement> {

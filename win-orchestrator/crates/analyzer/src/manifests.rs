@@ -2,8 +2,8 @@ use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use winorchestrator_core::{
-    Dependency, DependencyKind, DependencyOrigin, Entrypoint, EntrypointKind, Language,
-    Requirement, RuntimeKind, VersionReq,
+    Dependency, DependencyEcosystem, DependencyKind, DependencyOrigin, Entrypoint, EntrypointKind,
+    Language, Requirement, RuntimeKind, VersionReq,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -156,6 +156,7 @@ fn parse_requirements(
             name,
             requirement,
             kind: DependencyKind::Runtime,
+            ecosystem: DependencyEcosystem::Python,
             source_file: relative.to_string(),
             origin: DependencyOrigin::Manifest,
         }));
@@ -294,6 +295,7 @@ fn parse_pyproject(path: &Path, relative: &str, bundle: &mut ManifestBundle) {
                     name: name.to_ascii_lowercase(),
                     requirement,
                     kind: DependencyKind::Runtime,
+                    ecosystem: DependencyEcosystem::Python,
                     source_file: relative.to_string(),
                     origin: DependencyOrigin::Manifest,
                 }));
@@ -328,6 +330,7 @@ fn add_python_dep_array(
                     name,
                     requirement,
                     kind,
+                    ecosystem: DependencyEcosystem::Python,
                     source_file: source.to_string(),
                     origin: DependencyOrigin::Manifest,
                 }));
@@ -359,6 +362,7 @@ fn parse_setup(path: &Path, relative: &str, bundle: &mut ManifestBundle) {
                     name,
                     requirement,
                     kind: DependencyKind::Runtime,
+                    ecosystem: DependencyEcosystem::Python,
                     source_file: relative.to_string(),
                     origin: DependencyOrigin::Manifest,
                 }));
@@ -379,6 +383,7 @@ fn parse_setup(path: &Path, relative: &str, bundle: &mut ManifestBundle) {
                                 name,
                                 requirement,
                                 kind: DependencyKind::Runtime,
+                                ecosystem: DependencyEcosystem::Python,
                                 source_file: relative.to_string(),
                                 origin: DependencyOrigin::Manifest,
                             }));
@@ -399,6 +404,7 @@ fn parse_setup(path: &Path, relative: &str, bundle: &mut ManifestBundle) {
                         name,
                         requirement,
                         kind: DependencyKind::Runtime,
+                        ecosystem: DependencyEcosystem::Python,
                         source_file: relative.to_string(),
                         origin: DependencyOrigin::Manifest,
                     }));
@@ -440,6 +446,7 @@ fn parse_package_json(path: &Path, relative: &str, bundle: &mut ManifestBundle) 
                     name: name.clone(),
                     requirement: version.as_str().map(|v| v.to_string()),
                     kind,
+                    ecosystem: DependencyEcosystem::Node,
                     source_file: relative.to_string(),
                     origin: DependencyOrigin::Manifest,
                 }));
@@ -545,6 +552,7 @@ fn parse_cargo(path: &Path, relative: &str, root: &Path, bundle: &mut ManifestBu
                     name: name.clone(),
                     requirement,
                     kind,
+                    ecosystem: DependencyEcosystem::Rust,
                     source_file: relative.to_string(),
                     origin: DependencyOrigin::Manifest,
                 }));
@@ -603,6 +611,7 @@ fn parse_pom(path: &Path, relative: &str, root: &Path, bundle: &mut ManifestBund
             name,
             requirement: version,
             kind,
+            ecosystem: DependencyEcosystem::Java,
             source_file: relative.to_string(),
             origin: DependencyOrigin::Manifest,
         }));
@@ -662,6 +671,7 @@ fn parse_gradle(path: &Path, relative: &str, root: &Path, bundle: &mut ManifestB
             requirement: (!version.is_empty() && !version.contains('$'))
                 .then(|| version.to_string()),
             kind,
+            ecosystem: DependencyEcosystem::Java,
             source_file: relative.to_string(),
             origin: DependencyOrigin::Manifest,
         }));
@@ -726,6 +736,7 @@ fn parse_go_mod(path: &Path, relative: &str, bundle: &mut ManifestBundle) {
                     name: name.to_string(),
                     requirement: version,
                     kind: DependencyKind::Runtime,
+                    ecosystem: DependencyEcosystem::Go,
                     source_file: relative.to_string(),
                     origin: DependencyOrigin::Manifest,
                 }));

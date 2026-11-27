@@ -48,9 +48,11 @@ fn python_program(layout: &SandboxLayout, runtime: &RuntimeRecord) -> PathBuf {
 }
 
 fn classpath(layout: &SandboxLayout) -> String {
+    // Jars copied by `dependency:copy-dependencies` must be visible at runtime.
     format!(
-        "{};{}",
+        "{};{};{}",
         layout.classes.display(),
+        layout.workspace.join("lib").join("*").display(),
         layout.workspace.display()
     )
 }

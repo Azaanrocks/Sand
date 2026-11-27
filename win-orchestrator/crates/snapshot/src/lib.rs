@@ -432,6 +432,7 @@ mod tests {
             name: "requests".to_string(),
             requirement: Some(">=2.31".to_string()),
             kind: DependencyKind::Runtime,
+            ecosystem: winorchestrator_core::DependencyEcosystem::Python,
             source_file: "requirements.txt".to_string(),
             origin: DependencyOrigin::Manifest,
         });

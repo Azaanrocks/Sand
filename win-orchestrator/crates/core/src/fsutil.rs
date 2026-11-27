@@ -192,6 +192,36 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Retry `remove_tree` for transient Windows sharing violations. Defender and
+/// just-exited child processes can keep an executable image mapped for a short
+/// time, producing `Access is denied (os error 5)` even though the program has
+/// already returned. The final OS error is surfaced unchanged.
+pub fn remove_tree_retrying(path: &Path, attempts: u32, delay: std::time::Duration) -> Result<()> {
+    let attempts = attempts.max(1);
+    let mut last_error = None;
+    for attempt in 0..attempts {
+        match remove_tree(path) {
+            Ok(()) => {
+                if !path.exists() && fs::symlink_metadata(path).is_err() {
+                    return Ok(());
+                }
+                last_error = Some(Error::Message(format!(
+                    "sandbox cleanup left files behind at {}",
+                    path.display()
+                )));
+            }
+            Err(error) => last_error = Some(error),
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;

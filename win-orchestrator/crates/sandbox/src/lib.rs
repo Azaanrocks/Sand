@@ -141,7 +141,13 @@ impl PreparedSandbox {
             .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
             .unwrap_or_default();
         let duration = started.elapsed();
-        drop(job);
+        // Explicitly terminate descendants and close the Job Object handle
+        // before the caller writes the snapshot or removes the sandbox
+        // directory. Relying on Drop alone leaves a small window in which
+        // a grandchild can still hold an executable image open.
+        if let Some(job) = job {
+            job.terminate_and_close();
+        }
         Ok(RunOutcome {
             exit_code: status.and_then(|status| status.code()),
             success: status.map(|status| status.success()).unwrap_or(false),
@@ -326,10 +332,11 @@ impl RunningProcess {
         };
         let duration = self.started.elapsed();
         let success = code == Some(0) && !timed_out;
-        // Dropping the job terminates any descendants that outlived the main
-        // process, so a dev server cannot linger after its launcher exits.
+        // Explicitly terminate any descendants that outlived the main process
+        // and close the Job Object handle before cleanup touches the sandbox
+        // directory.
         if let Some(job) = self.job.take() {
-            drop(job);
+            job.terminate_and_close();
         }
         Ok(RunOutcome {
             exit_code: code,
@@ -502,7 +509,7 @@ pub fn destroy(root: &Path, force: bool) -> Result<()> {
             root.display()
         )));
     }
-    fsutil::remove_tree(root)?;
+    fsutil::remove_tree_retrying(root, 10, Duration::from_millis(200))?;
     if root.exists() {
         return Err(Error::Message(format!(
             "sandbox cleanup left files behind at {}",
